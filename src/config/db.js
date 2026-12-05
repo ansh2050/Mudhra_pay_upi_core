@@ -48,7 +48,7 @@ async function withTransaction(callback) {
   try {
     await client.query('BEGIN');
     await client.query("SET LOCAL lock_timeout = '3000ms'");
-    await client.query("SET LOCAL statement_timeout = '15000ms'");
+    await client.query("SET LOCAL statement_timeout = '10000ms'");
     const result = await callback(client);
     await client.query('COMMIT');
     return result;

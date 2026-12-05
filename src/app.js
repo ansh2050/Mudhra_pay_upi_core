@@ -1,7 +1,7 @@
 'use strict';
 
 const express = require('express');
-const { getPoolMetrics } = require('./config/db');
+const { ledgerRoutes } = require('./modules/ledger-core');
 const errorHandler = require('./middlewares/error.middleware');
 
 const app = express();
@@ -24,11 +24,9 @@ app.get('/health', (_req, res) => {
 });
 
 // ---------------------------------------------------------------------------
-// Admin metrics
+// Role 1: Core Ledger Admin & Reconciliation Ops
 // ---------------------------------------------------------------------------
-app.get('/admin/metrics', (_req, res) => {
-  res.json({ pool: getPoolMetrics() });
-});
+app.use(ledgerRoutes);
 
 // ---------------------------------------------------------------------------
 // Exactly one money-moving endpoint (Role 3: UPI Switch)

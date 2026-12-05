@@ -106,6 +106,7 @@ function validate(p) {
   const {
     debitAccountId, creditAccountId, amountPaise, journalType, createdByUserId,
     idempotencyKeyId = null, referenceNote = null, reversalOfId = null,
+    enforceDailyLimit = true,
   } = p || {};
 
   if (!debitAccountId || !UUID_REGEX.test(debitAccountId)) {
@@ -155,6 +156,7 @@ function validate(p) {
   return {
     senderId, receiverId, amount, journalType, createdByUserId,
     idempotencyKeyId, referenceNote, reversalOfId: reversalOfId ? reversalOfId.toLowerCase() : null,
+    enforceDailyLimit: enforceDailyLimit !== false,
   };
 }
 
@@ -162,7 +164,10 @@ function validate(p) {
 // STEPS 2-6: the transaction
 // ============================================================================
 function runTransfer(v) {
-  const { senderId, receiverId, amount, journalType, createdByUserId, idempotencyKeyId, referenceNote, reversalOfId } = v;
+  const {
+    senderId, receiverId, amount, journalType, createdByUserId,
+    idempotencyKeyId, referenceNote, reversalOfId, enforceDailyLimit,
+  } = v;
 
   return withTransaction(async (client) => {
     // Lock both accounts in a fixed order (prevents deadlocks).
@@ -200,6 +205,9 @@ function runTransfer(v) {
       const orig = origRes.rows[0];
       if (orig.type === 'REVERSAL') {
         throw new LedgerError('CANNOT_REVERSE_REVERSAL', 'A reversal cannot itself be reversed.', 422);
+      }
+      if (orig.status === 'FAILED') {
+        throw new LedgerError('CANNOT_REVERSE_FAILED', 'Cannot reverse a FAILED transaction.', 422);
       }
       if (orig.status === 'REVERSED') {
         throw new LedgerError('ALREADY_REVERSED', 'This transaction has already been reversed.', 409);
@@ -259,7 +267,7 @@ function runTransfer(v) {
     }
 
     // ---- Daily velocity (UPI types only), inside the lock -------------------
-    if (UPI_TYPES.has(journalType)) {
+    if (enforceDailyLimit && UPI_TYPES.has(journalType)) {
       if (amount > DAILY_UPI_LIMIT_PAISE) {
         throw new LedgerError('DAILY_LIMIT_EXCEEDED', 'Single transaction exceeds ₹1,00,000 daily UPI limit.', 422);
       }
@@ -359,9 +367,167 @@ async function loadJournalByIdempotencyKey(idempotencyKeyId, db = { query }) {
   });
 }
 
+// ============================================================================
+// PUBLIC REVERSAL API
+// Atomically reverses a COMPLETED journal by locking accounts + original journal
+// inside executeJournalTransfer() with enforceDailyLimit: false.
+// ============================================================================
+async function reverseJournalTransaction({
+  originalJournalId,
+  actorUserId,
+  idempotencyKeyId = null,
+  reason = null,
+}) {
+  if (!originalJournalId || !UUID_REGEX.test(originalJournalId)) {
+    throw new LedgerError('INVALID_REVERSAL_ID', 'originalJournalId must be a valid UUID.', 400);
+  }
+  if (!actorUserId || !UUID_REGEX.test(actorUserId)) {
+    throw new LedgerError('INVALID_USER_ID', 'actorUserId must be a valid UUID.', 400);
+  }
+  if (idempotencyKeyId !== null && !UUID_REGEX.test(idempotencyKeyId)) {
+    throw new LedgerError('INVALID_IDEMPOTENCY_ID', 'idempotencyKeyId must be a valid UUID.', 400);
+  }
+  if (reason !== null) {
+    if (typeof reason !== 'string') {
+      throw new LedgerError('INVALID_NOTE', 'reason must be a string or null.', 400);
+    }
+    if (reason.length > MAX_NOTE_LENGTH) {
+      throw new LedgerError('NOTE_TOO_LONG', `reason must be ${MAX_NOTE_LENGTH} characters or fewer.`, 400);
+    }
+  }
+
+  if (idempotencyKeyId) {
+    const existing = await loadJournalByIdempotencyKey(idempotencyKeyId);
+    if (existing) return existing;
+  }
+
+  const origRes = await query(
+    `SELECT id, status, type FROM journal_transactions WHERE id = $1`,
+    [originalJournalId]
+  );
+  if (origRes.rows.length === 0) {
+    throw new LedgerError('ORIGINAL_JOURNAL_NOT_FOUND', 'Original transaction to reverse does not exist.', 404);
+  }
+
+  const orig = origRes.rows[0];
+  if (orig.type === 'REVERSAL') {
+    throw new LedgerError('CANNOT_REVERSE_REVERSAL', 'A reversal cannot itself be reversed.', 422);
+  }
+  if (orig.status === 'FAILED') {
+    throw new LedgerError('CANNOT_REVERSE_FAILED', 'Cannot reverse a FAILED transaction.', 422);
+  }
+  if (orig.status === 'REVERSED') {
+    throw new LedgerError('ALREADY_REVERSED', 'This transaction has already been reversed.', 409);
+  }
+  if (orig.status !== 'COMPLETED') {
+    throw new LedgerError('CANNOT_REVERSE_NON_COMPLETED', `Cannot reverse a transaction with status ${orig.status}.`, 422);
+  }
+
+  const entriesRes = await query(
+    `SELECT account_id, direction, amount_paise FROM ledger_entries WHERE journal_id = $1`,
+    [originalJournalId]
+  );
+  const origDebit = entriesRes.rows.find((e) => e.direction === 'DEBIT');
+  const origCredit = entriesRes.rows.find((e) => e.direction === 'CREDIT');
+  if (!origDebit || !origCredit) {
+    throw new LedgerError('INVALID_ORIGINAL_ENTRIES', 'Original journal is missing debit/credit legs.', 500);
+  }
+
+  return executeJournalTransfer({
+    debitAccountId: origCredit.account_id,
+    creditAccountId: origDebit.account_id,
+    amountPaise: BigInt(origDebit.amount_paise),
+    journalType: 'REVERSAL',
+    createdByUserId: actorUserId,
+    idempotencyKeyId,
+    referenceNote: reason,
+    reversalOfId: originalJournalId,
+    enforceDailyLimit: false,
+  });
+}
+
+// ============================================================================
+// READ HELPERS FOR INTERNAL MODULE CONSUMPTION
+// ============================================================================
+async function getAccountBalance(accountId) {
+  if (!accountId || !UUID_REGEX.test(accountId)) {
+    throw new LedgerError('INVALID_ACCOUNT_ID', 'accountId must be a valid UUID.', 400);
+  }
+
+  const res = await query(
+    `SELECT id, user_id, type, cached_balance_paise, status, created_at, updated_at
+       FROM accounts
+      WHERE id = $1`,
+    [accountId]
+  );
+  if (res.rows.length === 0) {
+    throw new LedgerError('ACCOUNT_NOT_FOUND', 'Account not found.', 404);
+  }
+
+  const row = res.rows[0];
+  return {
+    accountId: row.id,
+    userId: row.user_id,
+    type: row.type,
+    status: row.status,
+    balancePaise: row.cached_balance_paise.toString(),
+    cachedBalancePaise: row.cached_balance_paise.toString(),
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+  };
+}
+
+async function getJournalById(journalId) {
+  if (!journalId || !UUID_REGEX.test(journalId)) {
+    throw new LedgerError('INVALID_JOURNAL_ID', 'journalId must be a valid UUID.', 400);
+  }
+
+  const jRes = await query(
+    `SELECT id, idempotency_key_id, type, status, reversal_of_id, created_by_user_id, reference_note, created_at, updated_at
+       FROM journal_transactions
+      WHERE id = $1`,
+    [journalId]
+  );
+  if (jRes.rows.length === 0) {
+    throw new LedgerError('JOURNAL_NOT_FOUND', 'Journal transaction not found.', 404);
+  }
+
+  const journal = jRes.rows[0];
+  const eRes = await query(
+    `SELECT id, account_id, direction, amount_paise, running_balance_paise, created_at
+       FROM ledger_entries
+      WHERE journal_id = $1
+      ORDER BY direction ASC, created_at ASC`,
+    [journalId]
+  );
+
+  return {
+    journalId: journal.id,
+    idempotencyKeyId: journal.idempotency_key_id,
+    type: journal.type,
+    status: journal.status,
+    reversalOfId: journal.reversal_of_id,
+    createdByUserId: journal.created_by_user_id,
+    referenceNote: journal.reference_note,
+    createdAt: journal.created_at,
+    updatedAt: journal.updated_at,
+    entries: eRes.rows.map((e) => ({
+      entryId: e.id,
+      accountId: e.account_id,
+      direction: e.direction,
+      amountPaise: e.amount_paise.toString(),
+      runningBalancePaise: e.running_balance_paise.toString(),
+      createdAt: e.created_at,
+    })),
+  };
+}
+
 module.exports = {
   LedgerError,
   executeJournalTransfer,
+  reverseJournalTransaction,
+  getAccountBalance,
+  getJournalById,
   parseAmountPaise,
   DAILY_UPI_LIMIT_PAISE,
   DAILY_UPI_TX_COUNT_LIMIT,
