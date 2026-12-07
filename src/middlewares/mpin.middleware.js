@@ -2,12 +2,13 @@
 
 const identityService = require('../modules/identity/identity.service');
 
-// Runs BEFORE the idempotency middleware so a wrong MPIN is never cached under a key.
+// Runs BEFORE the idempotency middleware so a wrong or locked MPIN is never cached under a key.
 exports.requireMpin = async (req, res, next) => {
   try {
-    const ok = await identityService.verifyMpin(req.user?.id, req.body?.mpin);
+    const accountId = req.body?.senderAccountId || req.body?.debitAccountId || null;
+    const ok = await identityService.verifyMpin(req.user?.id, accountId, req.body?.mpin);
     if (!ok) {
-      return res.status(403).json({ error: { code: 'INVALID_MPIN', message: 'Incorrect MPIN.' } });
+      return res.status(401).json({ error: { code: 'INVALID_MPIN', message: 'Incorrect MPIN.' } });
     }
     return next();
   } catch (err) {

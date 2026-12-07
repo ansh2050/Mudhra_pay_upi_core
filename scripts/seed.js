@@ -24,7 +24,18 @@ async function runSeed() {
   console.log('🌱 Seeding Mudhra_pay System Vault & Test Accounts...\n');
 
   try {
-    // 1a. Insert the SYSTEM_SETTLEMENT_VAULT with ₹100 Crore reserve
+    // 1a. Ensure seed users exist in users table (required by fk_accounts_user_id)
+    await pool.query(
+      `INSERT INTO users (id, full_name, phone, email, password_hash, mpin_hash, role, is_active)
+       VALUES
+         ($1, 'Mudhra System Settlement', '9000000000', 'system@mudhra.internal', '!SEED_SYSTEM!', '!SEED_SYSTEM!', 'ADMIN', TRUE),
+         ($2, 'Ansh Seed User', '9000000001', 'ansh.seed@mudhra.internal', '!SEED_USER!', '!SEED_USER!', 'CUSTOMER', TRUE),
+         ($3, 'Rahul Seed User', '9000000002', 'rahul.seed@mudhra.internal', '!SEED_USER!', '!SEED_USER!', 'CUSTOMER', TRUE)
+       ON CONFLICT (id) DO NOTHING`,
+      [SEED_IDS.SYSTEM_USER_ID, SEED_IDS.ANSH_USER_ID, SEED_IDS.RAHUL_USER_ID]
+    );
+
+    // 1b. Insert the SYSTEM_SETTLEMENT_VAULT with ₹100 Crore reserve
     //     ON CONFLICT DO NOTHING — NEVER overwrite cached_balance_paise outside
     //     executeJournalTransfer! DO UPDATE would create reconciliation drift
     //     (cache modified without a matching ledger entry). With ₹100 Crore,

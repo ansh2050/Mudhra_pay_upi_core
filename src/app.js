@@ -2,6 +2,7 @@
 
 const express = require('express');
 const { getPoolMetrics } = require('./config/db');
+const { identityRoutes } = require('./modules/identity');
 const { upiRoutes } = require('./modules/upi-switch');
 const errorHandler = require('./middlewares/error.middleware');
 
@@ -30,6 +31,12 @@ app.get('/health', (_req, res) => {
 app.get('/admin/metrics', (_req, res) => {
   res.json({ pool: getPoolMetrics() });
 });
+
+// ---------------------------------------------------------------------------
+// Role 2: Identity, Session Security, MPIN Vault, Account Lifecycle & RBAC
+// ---------------------------------------------------------------------------
+app.use('/api/v1', identityRoutes);
+app.use(identityRoutes);
 
 // ---------------------------------------------------------------------------
 // Role 3: UPI Switch (VPA, QR, Payments, Collect, Statements, Merchant & Transfer)
