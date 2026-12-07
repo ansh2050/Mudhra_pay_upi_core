@@ -2,6 +2,7 @@
 
 const express = require('express');
 const { getPoolMetrics } = require('./config/db');
+const { upiRoutes } = require('./modules/upi-switch');
 const errorHandler = require('./middlewares/error.middleware');
 
 const app = express();
@@ -31,9 +32,9 @@ app.get('/admin/metrics', (_req, res) => {
 });
 
 // ---------------------------------------------------------------------------
-// Exactly one money-moving endpoint (Role 3: UPI Switch)
+// Role 3: UPI Switch (VPA, QR, Payments, Collect, Statements, Merchant & Transfer)
 // ---------------------------------------------------------------------------
-app.use('/api/v1/ledger/transfer', require('./modules/upi-switch/upi.routes'));
+app.use('/api/v1', upiRoutes);
 
 // ---------------------------------------------------------------------------
 // 404 catch-all
