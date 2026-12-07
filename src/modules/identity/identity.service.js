@@ -857,7 +857,9 @@ async function adminListUsers({ search = '', page = 1, limit = 20 } = {}) {
   const rowsRes = await query(
     `SELECT u.id, u.full_name, u.phone, u.email, u.role, u.is_active,
             u.failed_mpin_attempts, u.mpin_locked_until, u.created_at, u.updated_at,
-            COUNT(a.id)::INT AS account_count
+            COUNT(a.id)::INT AS account_count,
+            (ARRAY_AGG(a.id ORDER BY a.created_at ASC) FILTER (WHERE a.id IS NOT NULL))[1] AS primary_account_id,
+            (ARRAY_AGG(a.status ORDER BY a.created_at ASC) FILTER (WHERE a.id IS NOT NULL))[1] AS primary_account_status
        FROM users u
        LEFT JOIN accounts a ON a.user_id = u.id
        ${whereClause}
@@ -871,6 +873,8 @@ async function adminListUsers({ search = '', page = 1, limit = 20 } = {}) {
     users: rowsRes.rows.map((r) => ({
       ...formatUser(r),
       accountCount: r.account_count,
+      primaryAccountId: r.primary_account_id || null,
+      primaryAccountStatus: r.primary_account_status || null,
     })),
     pagination: {
       page: parsedPage,
@@ -934,6 +938,30 @@ async function adminListAuditLogs({ actorUserId = null, targetAccountId = null, 
   };
 }
 
+async function resolveDirectoryRecipient({ handle = null, phone = null } = {}) {
+  let resolved;
+  if (handle && String(handle).trim()) {
+    resolved = await vpaService.resolveVpa(String(handle).trim());
+  } else if (phone && String(phone).trim()) {
+    resolved = await vpaService.resolveByPhone(String(phone).trim());
+  } else {
+    throw new IdentityError('INVALID_LOOKUP', 'Provide either handle or phone to resolve recipient.', 400);
+  }
+
+  const userRes = await query(`SELECT full_name, role FROM users WHERE id = $1`, [resolved.userId]);
+  const owner = userRes.rows[0] || {};
+
+  return {
+    accountId: resolved.accountId,
+    userId: resolved.userId,
+    fullName: owner.full_name || 'Verified Mudhra User',
+    role: owner.role || 'CUSTOMER',
+    handle: resolved.handle,
+    accountStatus: resolved.accountStatus,
+    accountType: resolved.accountType,
+  };
+}
+
 module.exports = {
   IdentityError,
   registerUser,
@@ -947,4 +975,5 @@ module.exports = {
   getAccountDetails,
   adminListUsers,
   adminListAuditLogs,
+  resolveDirectoryRecipient,
 };
