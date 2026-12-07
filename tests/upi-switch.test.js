@@ -12,9 +12,9 @@ const {
   statementService,
   collectWorker,
 } = require('../src/modules/upi-switch');
-const { createUser, createAccount } = require('./helpers/fixtures');
+const { createUser, createAccount, TEST_MPIN, signAuthToken } = require('./helpers/fixtures');
 
-const DEV_MPIN = process.env.DEV_MPIN || '1234';
+const DEV_MPIN = TEST_MPIN;
 const newKey = () => crypto.randomUUID();
 
 afterAll(async () => {
@@ -261,19 +261,23 @@ describe('Role 3 Payment Orchestration, Collect State Machine & Statements (HTTP
       baseName: `bob_${crypto.randomUUID().slice(0, 6)}`,
     });
 
-    // Wrong MPIN -> 403 without polluting idempotency_keys; retry with same key & valid MPIN succeeds
+    const aliceToken = signAuthToken({ userId: alice.userId, role: 'CUSTOMER' });
+    const bobToken = signAuthToken({ userId: bob.userId, role: 'CUSTOMER' });
+    const carolToken = signAuthToken({ userId: carol, role: 'CUSTOMER' });
+
+    // Wrong MPIN -> 401 without polluting idempotency_keys; retry with same key & valid MPIN succeeds
     const badMpinKey = newKey();
     const badMpinRes = await request(app)
       .post('/api/v1/payments/vpa')
-      .set('x-user-id', alice.userId)
+      .set('Authorization', `Bearer ${aliceToken}`)
       .set('Idempotency-Key', badMpinKey)
       .send({
         senderAccountId: alice.id,
         receiverVpa: bobVpa.handle,
         amountPaise: 1000,
-        mpin: '9999',
+        mpin: '999999',
       });
-    expect(badMpinRes.status).toBe(403);
+    expect(badMpinRes.status).toBe(401);
     expect(badMpinRes.body.error.code).toBe('INVALID_MPIN');
 
     const badMpinIdemRows = await query('SELECT * FROM idempotency_keys WHERE key = $1', [badMpinKey]);
@@ -281,7 +285,7 @@ describe('Role 3 Payment Orchestration, Collect State Machine & Statements (HTTP
 
     const retryAfterBadMpin = await request(app)
       .post('/api/v1/payments/vpa')
-      .set('x-user-id', alice.userId)
+      .set('Authorization', `Bearer ${aliceToken}`)
       .set('Idempotency-Key', badMpinKey)
       .send({
         senderAccountId: alice.id,
@@ -295,7 +299,7 @@ describe('Role 3 Payment Orchestration, Collect State Machine & Statements (HTTP
     // E3: Self-transfer -> 422
     const selfRes = await request(app)
       .post('/api/v1/payments/vpa')
-      .set('x-user-id', alice.userId)
+      .set('Authorization', `Bearer ${aliceToken}`)
       .set('Idempotency-Key', newKey())
       .send({
         senderAccountId: alice.id,
@@ -310,7 +314,7 @@ describe('Role 3 Payment Orchestration, Collect State Machine & Statements (HTTP
     const key = newKey();
     const payRes1 = await request(app)
       .post('/api/v1/payments/vpa')
-      .set('x-user-id', alice.userId)
+      .set('Authorization', `Bearer ${aliceToken}`)
       .set('Idempotency-Key', key)
       .send({
         senderAccountId: alice.id,
@@ -324,7 +328,7 @@ describe('Role 3 Payment Orchestration, Collect State Machine & Statements (HTTP
 
     const payRes2 = await request(app)
       .post('/api/v1/payments/vpa')
-      .set('x-user-id', alice.userId)
+      .set('Authorization', `Bearer ${aliceToken}`)
       .set('Idempotency-Key', key)
       .send({
         senderAccountId: alice.id,
@@ -340,13 +344,13 @@ describe('Role 3 Payment Orchestration, Collect State Machine & Statements (HTTP
     // Status check allowed for receiver, blocked for unrelated carol
     const statusOk = await request(app)
       .get(`/api/v1/payments/${payRes1.body.journalId}/status`)
-      .set('x-user-id', bob.userId);
+      .set('Authorization', `Bearer ${bobToken}`);
     expect(statusOk.status).toBe(200);
     expect(statusOk.body.journalId).toBe(payRes1.body.journalId);
 
     const statusForbidden = await request(app)
       .get(`/api/v1/payments/${payRes1.body.journalId}/status`)
-      .set('x-user-id', carol);
+      .set('Authorization', `Bearer ${carolToken}`);
     expect(statusForbidden.status).toBe(403);
   });
 
@@ -494,10 +498,14 @@ describe('Role 3 Payment Orchestration, Collect State Machine & Statements (HTTP
       journals.push(paid.journalId);
     }
 
+    const customerToken = signAuthToken({ userId: customer.userId, role: 'CUSTOMER' });
+    const merchantToken = signAuthToken({ userId: merchant.userId, role: 'MERCHANT' });
+    const merchantAsCustomerToken = signAuthToken({ userId: merchant.userId, role: 'CUSTOMER' });
+
     // Cursor pagination page 1 (limit=2) -> page 2
     const page1 = await request(app)
       .get(`/api/v1/statements/${customer.id}?limit=2`)
-      .set('x-user-id', customer.userId);
+      .set('Authorization', `Bearer ${customerToken}`);
     expect(page1.status).toBe(200);
     expect(page1.body.entries).toHaveLength(2);
     expect(page1.body.hasMore).toBe(true);
@@ -509,7 +517,7 @@ describe('Role 3 Payment Orchestration, Collect State Machine & Statements (HTTP
           page1.body.nextCursor.cursorCreatedAt
         )}&cursorId=${page1.body.nextCursor.cursorId}`
       )
-      .set('x-user-id', customer.userId);
+      .set('Authorization', `Bearer ${customerToken}`);
     expect(page2.status).toBe(200);
     expect(page2.body.entries).toHaveLength(1);
     expect(page2.body.hasMore).toBe(false);
@@ -529,14 +537,12 @@ describe('Role 3 Payment Orchestration, Collect State Machine & Statements (HTTP
     // Merchant dashboard (RBAC check + metrics)
     const dashForbidden = await request(app)
       .get(`/api/v1/merchant/dashboard?merchantAccountId=${merchant.id}`)
-      .set('x-user-id', merchant.userId)
-      .set('x-user-role', 'USER');
+      .set('Authorization', `Bearer ${merchantAsCustomerToken}`);
     expect(dashForbidden.status).toBe(403);
 
     const dashRes = await request(app)
       .get(`/api/v1/merchant/dashboard?merchantAccountId=${merchant.id}`)
-      .set('x-user-id', merchant.userId)
-      .set('x-user-role', 'MERCHANT');
+      .set('Authorization', `Bearer ${merchantToken}`);
     expect(dashRes.status).toBe(200);
     expect(dashRes.body.todaySalesPaise).toBe('6000');
     expect(dashRes.body.todayTransactionCount).toBe(3);
@@ -544,8 +550,7 @@ describe('Role 3 Payment Orchestration, Collect State Machine & Statements (HTTP
     // Merchant refund via HTTP + idempotency
     const refundRes = await request(app)
       .post('/api/v1/merchant/refund')
-      .set('x-user-id', merchant.userId)
-      .set('x-user-role', 'MERCHANT')
+      .set('Authorization', `Bearer ${merchantToken}`)
       .set('Idempotency-Key', newKey())
       .send({
         merchantAccountId: merchant.id,
@@ -558,13 +563,21 @@ describe('Role 3 Payment Orchestration, Collect State Machine & Statements (HTTP
   });
 
   test('requireMpin runs before idempotencyMiddleware on /payments/phone, /payments/account, /payments/qr, and /collect/:id/approve', async () => {
-    const sender = await createAccount({ balance: 30_000n });
+    const sender1 = await createAccount({ balance: 30_000n });
+    const sender2 = await createAccount({ balance: 30_000n });
     const receiver = await createAccount({ balance: 0n });
+    const sender1Token = signAuthToken({ userId: sender1.userId, role: 'CUSTOMER' });
+    const sender2Token = signAuthToken({ userId: sender2.userId, role: 'CUSTOMER' });
 
     await vpaService.createDefaultVpa({
-      userId: sender.userId,
-      accountId: sender.id,
-      baseName: `mpin_s_${crypto.randomUUID().slice(0, 6)}`,
+      userId: sender1.userId,
+      accountId: sender1.id,
+      baseName: `mpin_s1_${crypto.randomUUID().slice(0, 6)}`,
+    });
+    await vpaService.createDefaultVpa({
+      userId: sender2.userId,
+      accountId: sender2.id,
+      baseName: `mpin_s2_${crypto.randomUUID().slice(0, 6)}`,
     });
     await vpaService.createDefaultVpa({
       userId: receiver.userId,
@@ -572,100 +585,100 @@ describe('Role 3 Payment Orchestration, Collect State Machine & Statements (HTTP
       baseName: `mpin_r_${crypto.randomUUID().slice(0, 6)}`,
     });
 
-    // 1. /payments/phone: invalid MPIN -> 403 and no idempotency_keys row
+    // 1. /payments/phone: invalid MPIN -> 401 and no idempotency_keys row
     const phoneKey = newKey();
     const badPhoneRes = await request(app)
       .post('/api/v1/payments/phone')
-      .set('x-user-id', sender.userId)
+      .set('Authorization', `Bearer ${sender1Token}`)
       .set('Idempotency-Key', phoneKey)
       .send({
-        senderAccountId: sender.id,
+        senderAccountId: sender1.id,
         receiverPhone: '9876543210',
         amountPaise: 500,
-        mpin: '9999',
+        mpin: '999999',
       });
-    expect(badPhoneRes.status).toBe(403);
+    expect(badPhoneRes.status).toBe(401);
     expect(badPhoneRes.body.error.code).toBe('INVALID_MPIN');
     expect((await query('SELECT 1 FROM idempotency_keys WHERE key = $1', [phoneKey])).rows).toHaveLength(0);
 
-    // 2. /payments/account: invalid MPIN -> 403 without caching, then same key + valid MPIN -> 201
+    // 2. /payments/account: invalid MPIN -> 401 without caching, then same key + valid MPIN -> 201
     const acctKey = newKey();
     const badAcctRes = await request(app)
       .post('/api/v1/payments/account')
-      .set('x-user-id', sender.userId)
+      .set('Authorization', `Bearer ${sender1Token}`)
       .set('Idempotency-Key', acctKey)
       .send({
-        senderAccountId: sender.id,
+        senderAccountId: sender1.id,
         receiverAccountId: receiver.id,
         amountPaise: 500,
-        mpin: '9999',
+        mpin: '999999',
       });
-    expect(badAcctRes.status).toBe(403);
+    expect(badAcctRes.status).toBe(401);
     expect(badAcctRes.body.error.code).toBe('INVALID_MPIN');
     expect((await query('SELECT 1 FROM idempotency_keys WHERE key = $1', [acctKey])).rows).toHaveLength(0);
 
     const okAcctRes = await request(app)
       .post('/api/v1/payments/account')
-      .set('x-user-id', sender.userId)
+      .set('Authorization', `Bearer ${sender1Token}`)
       .set('Idempotency-Key', acctKey)
       .send({
-        senderAccountId: sender.id,
+        senderAccountId: sender1.id,
         receiverAccountId: receiver.id,
         amountPaise: 500,
         mpin: DEV_MPIN,
       });
     expect(okAcctRes.status).toBe(201);
 
-    // 3. /payments/qr: invalid MPIN -> 403 without caching, then same key + valid MPIN -> 201
+    // 3. /payments/qr: invalid MPIN -> 401 without caching, then same key + valid MPIN -> 201
     const qr = await qrService.generatePersonalQr({ userId: receiver.userId });
     const qrKey = newKey();
     const badQrRes = await request(app)
       .post('/api/v1/payments/qr')
-      .set('x-user-id', sender.userId)
+      .set('Authorization', `Bearer ${sender2Token}`)
       .set('Idempotency-Key', qrKey)
       .send({
-        senderAccountId: sender.id,
+        senderAccountId: sender2.id,
         upiUri: qr.upiUri,
         customAmountPaise: 500,
-        mpin: '9999',
+        mpin: '999999',
       });
-    expect(badQrRes.status).toBe(403);
+    expect(badQrRes.status).toBe(401);
     expect(badQrRes.body.error.code).toBe('INVALID_MPIN');
     expect((await query('SELECT 1 FROM idempotency_keys WHERE key = $1', [qrKey])).rows).toHaveLength(0);
 
     const okQrRes = await request(app)
       .post('/api/v1/payments/qr')
-      .set('x-user-id', sender.userId)
+      .set('Authorization', `Bearer ${sender2Token}`)
       .set('Idempotency-Key', qrKey)
       .send({
-        senderAccountId: sender.id,
+        senderAccountId: sender2.id,
         upiUri: qr.upiUri,
         customAmountPaise: 500,
         mpin: DEV_MPIN,
       });
     expect(okQrRes.status).toBe(201);
 
-    // 4. /collect/:id/approve: invalid MPIN -> 403 without caching, then same key + valid MPIN -> 200
-    const senderVpa = (await vpaService.listUserVpas(sender.userId))[0];
+    // 4. /collect/:id/approve: invalid MPIN -> 401 without caching, then same key + valid MPIN -> 200
+    const sender2Vpa = (await vpaService.listUserVpas(sender2.userId))[0];
     const collect = await collectService.createCollectRequest({
       requesterUserId: receiver.userId,
       requesterAccountId: receiver.id,
-      payerVpa: senderVpa.handle,
+      payerVpa: sender2Vpa.handle,
       amountPaise: 500n,
     });
     const collectKey = newKey();
     const badCollectRes = await request(app)
       .post(`/api/v1/collect/${collect.id}/approve`)
-      .set('x-user-id', sender.userId)
+      .set('Authorization', `Bearer ${sender2Token}`)
       .set('Idempotency-Key', collectKey)
-      .send({ mpin: '9999' });
-    expect(badCollectRes.status).toBe(403);
+      .send({ mpin: '999999' });
+    expect(badCollectRes.status).toBe(401);
     expect(badCollectRes.body.error.code).toBe('INVALID_MPIN');
     expect((await query('SELECT 1 FROM idempotency_keys WHERE key = $1', [collectKey])).rows).toHaveLength(0);
 
     const okCollectRes = await request(app)
       .post(`/api/v1/collect/${collect.id}/approve`)
-      .set('x-user-id', sender.userId)
+      .set('Authorization', `Bearer ${sender2Token}`)
       .set('Idempotency-Key', collectKey)
       .send({ mpin: DEV_MPIN });
     expect(okCollectRes.status).toBe(200);

@@ -9,7 +9,12 @@ const { executeJournalTransfer, LedgerError } = require('../src/modules/ledger-c
 // ============================================================================
 async function createThrowawayUser() {
   const id = crypto.randomUUID();
-  await query('INSERT INTO users (id) VALUES ($1)', [id]);
+  const uniquePhone = `8${String(crypto.randomInt(100000000, 999999999))}`;
+  await query(
+    `INSERT INTO users (id, full_name, phone, password_hash, mpin_hash, role)
+     VALUES ($1, $2, $3, '!VERIFY_ONLY!', '!VERIFY_ONLY!', 'CUSTOMER')`,
+    [id, `Verify User ${id.slice(0, 8)}`, uniquePhone]
+  );
   return id;
 }
 

@@ -4,9 +4,8 @@ const request = require('supertest');
 const crypto = require('crypto');
 const app = require('../src/app');
 const { pool, query } = require('../src/config/db');
-const { createUser, createAccount } = require('./helpers/fixtures');
+const { createUser, createAccount, TEST_MPIN, signAuthToken } = require('./helpers/fixtures');
 
-const DEV_MPIN = process.env.DEV_MPIN || '1234';
 const newKey = () => crypto.randomUUID();
 
 afterAll(async () => {
@@ -15,12 +14,14 @@ afterAll(async () => {
 
 describe('E2E HTTP Tests (/api/v1/ledger/transfer)', () => {
   let senderUser;
+  let senderToken;
   let receiverUser;
   let senderAccount;
   let receiverAccount;
 
   beforeEach(async () => {
     senderUser = await createUser();
+    senderToken = signAuthToken({ userId: senderUser, role: 'CUSTOMER' });
     receiverUser = await createUser();
     senderAccount = await createAccount({ userId: senderUser, balance: 10_000n });
     receiverAccount = await createAccount({ userId: receiverUser, balance: 0n });
@@ -30,35 +31,35 @@ describe('E2E HTTP Tests (/api/v1/ledger/transfer)', () => {
   test('1. missing Idempotency-Key -> 400', async () => {
     const res = await request(app)
       .post('/api/v1/ledger/transfer')
-      .set('x-user-id', senderUser)
+      .set('Authorization', `Bearer ${senderToken}`)
       .send({
         debitAccountId: senderAccount.id,
         creditAccountId: receiverAccount.id,
         amountPaise: 500,
         journalType: 'P2P_TRANSFER',
-        mpin: DEV_MPIN,
+        mpin: TEST_MPIN,
       });
 
     expect(res.status).toBe(400);
     expect(res.body.error.code).toBe('MISSING_IDEMPOTENCY_KEY');
   });
 
-  // Case 2: wrong MPIN -> 403, and NO idempotency_keys row exists for that key
-  test('2. wrong MPIN -> 403, and NO idempotency_keys row exists for that key', async () => {
+  // Case 2: wrong MPIN -> 401, and NO idempotency_keys row exists for that key
+  test('2. wrong MPIN -> 401, and NO idempotency_keys row exists for that key', async () => {
     const key = newKey();
     const res = await request(app)
       .post('/api/v1/ledger/transfer')
-      .set('x-user-id', senderUser)
+      .set('Authorization', `Bearer ${senderToken}`)
       .set('Idempotency-Key', key)
       .send({
         debitAccountId: senderAccount.id,
         creditAccountId: receiverAccount.id,
         amountPaise: 500,
         journalType: 'P2P_TRANSFER',
-        mpin: 'wrong_mpin',
+        mpin: '999999',
       });
 
-    expect(res.status).toBe(403);
+    expect(res.status).toBe(401);
     expect(res.body.error.code).toBe('INVALID_MPIN');
 
     // Confirm NO row exists in idempotency_keys for that key
@@ -71,14 +72,14 @@ describe('E2E HTTP Tests (/api/v1/ledger/transfer)', () => {
     const key = newKey();
     const res = await request(app)
       .post('/api/v1/ledger/transfer')
-      .set('x-user-id', senderUser)
+      .set('Authorization', `Bearer ${senderToken}`)
       .set('Idempotency-Key', key)
       .send({
         debitAccountId: senderAccount.id,
         creditAccountId: receiverAccount.id,
         amountPaise: 2500,
         journalType: 'P2P_TRANSFER',
-        mpin: DEV_MPIN,
+        mpin: TEST_MPIN,
       });
 
     expect(res.status).toBe(201);
@@ -101,12 +102,12 @@ describe('E2E HTTP Tests (/api/v1/ledger/transfer)', () => {
       creditAccountId: receiverAccount.id,
       amountPaise: 1000,
       journalType: 'P2P_TRANSFER',
-      mpin: DEV_MPIN,
+      mpin: TEST_MPIN,
     };
 
     const res1 = await request(app)
       .post('/api/v1/ledger/transfer')
-      .set('x-user-id', senderUser)
+      .set('Authorization', `Bearer ${senderToken}`)
       .set('Idempotency-Key', key)
       .send(payload);
 
@@ -115,7 +116,7 @@ describe('E2E HTTP Tests (/api/v1/ledger/transfer)', () => {
 
     const res2 = await request(app)
       .post('/api/v1/ledger/transfer')
-      .set('x-user-id', senderUser)
+      .set('Authorization', `Bearer ${senderToken}`)
       .set('Idempotency-Key', key)
       .send(payload);
 
@@ -134,28 +135,28 @@ describe('E2E HTTP Tests (/api/v1/ledger/transfer)', () => {
 
     const res1 = await request(app)
       .post('/api/v1/ledger/transfer')
-      .set('x-user-id', senderUser)
+      .set('Authorization', `Bearer ${senderToken}`)
       .set('Idempotency-Key', key)
       .send({
         debitAccountId: senderAccount.id,
         creditAccountId: receiverAccount.id,
         amountPaise: 1000,
         journalType: 'P2P_TRANSFER',
-        mpin: DEV_MPIN,
+        mpin: TEST_MPIN,
       });
 
     expect(res1.status).toBe(201);
 
     const res2 = await request(app)
       .post('/api/v1/ledger/transfer')
-      .set('x-user-id', senderUser)
+      .set('Authorization', `Bearer ${senderToken}`)
       .set('Idempotency-Key', key)
       .send({
         debitAccountId: senderAccount.id,
         creditAccountId: receiverAccount.id,
         amountPaise: 2000,
         journalType: 'P2P_TRANSFER',
-        mpin: DEV_MPIN,
+        mpin: TEST_MPIN,
       });
 
     expect(res2.status).toBe(422);
@@ -170,18 +171,18 @@ describe('E2E HTTP Tests (/api/v1/ledger/transfer)', () => {
       creditAccountId: receiverAccount.id,
       amountPaise: 500,
       journalType: 'P2P_TRANSFER',
-      mpin: DEV_MPIN,
+      mpin: TEST_MPIN,
     };
 
     const [r1, r2] = await Promise.all([
       request(app)
         .post('/api/v1/ledger/transfer')
-        .set('x-user-id', senderUser)
+        .set('Authorization', `Bearer ${senderToken}`)
         .set('Idempotency-Key', key)
         .send(payload),
       request(app)
         .post('/api/v1/ledger/transfer')
-        .set('x-user-id', senderUser)
+        .set('Authorization', `Bearer ${senderToken}`)
         .set('Idempotency-Key', key)
         .send(payload),
     ]);
@@ -202,14 +203,14 @@ describe('E2E HTTP Tests (/api/v1/ledger/transfer)', () => {
 
     const res1 = await request(app)
       .post('/api/v1/ledger/transfer')
-      .set('x-user-id', senderUser)
+      .set('Authorization', `Bearer ${senderToken}`)
       .set('Idempotency-Key', key)
       .send({
         debitAccountId: smallSender.id,
         creditAccountId: receiverAccount.id,
         amountPaise: 500,
         journalType: 'P2P_TRANSFER',
-        mpin: DEV_MPIN,
+        mpin: TEST_MPIN,
       });
 
     expect(res1.status).toBe(201);
@@ -221,14 +222,14 @@ describe('E2E HTTP Tests (/api/v1/ledger/transfer)', () => {
     // Retry with same key
     const res2 = await request(app)
       .post('/api/v1/ledger/transfer')
-      .set('x-user-id', senderUser)
+      .set('Authorization', `Bearer ${senderToken}`)
       .set('Idempotency-Key', key)
       .send({
         debitAccountId: smallSender.id,
         creditAccountId: receiverAccount.id,
         amountPaise: 500,
         journalType: 'P2P_TRANSFER',
-        mpin: DEV_MPIN,
+        mpin: TEST_MPIN,
       });
 
     expect(res2.status).toBe(201);
@@ -243,14 +244,14 @@ describe('E2E HTTP Tests (/api/v1/ledger/transfer)', () => {
 
     const res1 = await request(app)
       .post('/api/v1/ledger/transfer')
-      .set('x-user-id', senderUser)
+      .set('Authorization', `Bearer ${senderToken}`)
       .set('Idempotency-Key', key)
       .send({
         debitAccountId: poorSender.id,
         creditAccountId: receiverAccount.id,
         amountPaise: 1000,
         journalType: 'P2P_TRANSFER',
-        mpin: DEV_MPIN,
+        mpin: TEST_MPIN,
       });
 
     expect(res1.status).toBe(422);
@@ -259,14 +260,14 @@ describe('E2E HTTP Tests (/api/v1/ledger/transfer)', () => {
     // Retry with same key replays the 422
     const res2 = await request(app)
       .post('/api/v1/ledger/transfer')
-      .set('x-user-id', senderUser)
+      .set('Authorization', `Bearer ${senderToken}`)
       .set('Idempotency-Key', key)
       .send({
         debitAccountId: poorSender.id,
         creditAccountId: receiverAccount.id,
         amountPaise: 1000,
         journalType: 'P2P_TRANSFER',
-        mpin: DEV_MPIN,
+        mpin: TEST_MPIN,
       });
 
     expect(res2.status).toBe(422);
@@ -274,8 +275,8 @@ describe('E2E HTTP Tests (/api/v1/ledger/transfer)', () => {
     expect(res2.headers['x-idempotent-replayed']).toBe('true');
   });
 
-  // Case 9: with process.env.NODE_ENV temporarily set to 'production' for one request -> 401 (restore it afterwards)
-  test('9. with process.env.NODE_ENV temporarily set to production for one request -> 401', async () => {
+  // Case 9: x-user-id header without Bearer JWT -> 401 UNAUTHORIZED (even in production)
+  test('9. unauthenticated request with x-user-id only in production -> 401 UNAUTHORIZED', async () => {
     const savedEnv = process.env.NODE_ENV;
     try {
       process.env.NODE_ENV = 'production';
@@ -289,11 +290,11 @@ describe('E2E HTTP Tests (/api/v1/ledger/transfer)', () => {
           creditAccountId: receiverAccount.id,
           amountPaise: 500,
           journalType: 'P2P_TRANSFER',
-          mpin: DEV_MPIN,
+          mpin: TEST_MPIN,
         });
 
       expect(res.status).toBe(401);
-      expect(res.body.error.code).toBe('AUTH_REQUIRED');
+      expect(res.body.error.code).toBe('UNAUTHORIZED');
     } finally {
       process.env.NODE_ENV = savedEnv;
     }
