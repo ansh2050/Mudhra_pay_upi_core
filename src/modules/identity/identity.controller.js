@@ -192,6 +192,16 @@ async function adminListAuditLogsHandler(req, res, next) {
   }
 }
 
+async function resolveDirectoryHandler(req, res, next) {
+  try {
+    const { handle, phone } = req.query || {};
+    const recipient = await identityService.resolveDirectoryRecipient({ handle, phone });
+    return res.status(200).json(recipient);
+  } catch (err) {
+    return next(err);
+  }
+}
+
 module.exports = {
   registerHandler,
   loginHandler,
@@ -205,4 +215,5 @@ module.exports = {
   adminListUsersHandler,
   adminFreezeAccountHandler,
   adminListAuditLogsHandler,
+  resolveDirectoryHandler,
 };

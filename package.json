@@ -12,7 +12,8 @@
     "seed": "node scripts/seed.js",
     "verify": "node scripts/verify-ledger.js",
     "cleanup:idempotency": "node scripts/cleanup-idempotency.js",
-    "start": "node src/server.js"
+    "start": "node src/server.js",
+    "dev:all": "node scripts/dev-all.js"
   },
   "repository": {
     "type": "git",

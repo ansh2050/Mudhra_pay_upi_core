@@ -20,6 +20,7 @@ router.get('/accounts', authMiddleware, controller.listAccountsHandler);
 router.get('/accounts/:id/balance', authMiddleware, controller.getAccountBalanceHandler);
 router.post('/accounts/:id/freeze', authMiddleware, controller.freezeAccountHandler);
 router.post('/accounts/:id/unfreeze', authMiddleware, controller.unfreezeAccountHandler);
+router.get('/directory/resolve', authMiddleware, controller.resolveDirectoryHandler);
 
 // Admin RBAC Routes
 router.get('/admin/users', authMiddleware, requireRole('ADMIN'), controller.adminListUsersHandler);

@@ -246,4 +246,68 @@ describe('Role 2 Identity, Session Security, MPIN Vault & RBAC', () => {
     expect(adminLogs.status).toBe(200);
     expect(adminLogs.body.auditLogs.length).toBeGreaterThanOrEqual(3);
   });
+
+  test('CORS headers, directory resolution, ledger metrics, and admin reconciliation endpoints', async () => {
+    const custReg = await request(app).post('/api/v1/auth/register').send({
+      fullName: 'Directory Target',
+      phone: randomIndianPhone(),
+      password: 'StrongPassword@123',
+      mpin: '112233',
+      role: 'CUSTOMER',
+    });
+    const adminReg = await request(app).post('/api/v1/auth/register').send({
+      fullName: 'Reconcile Admin',
+      phone: randomIndianPhone(),
+      password: 'StrongPassword@123',
+      mpin: '445566',
+      role: 'ADMIN',
+    });
+
+    // CORS preflight & exposed x-idempotent-replayed header
+    const preflight = await request(app)
+      .options('/api/v1/payments/vpa')
+      .set('Origin', 'http://localhost:5173');
+    expect(preflight.status).toBe(204);
+    expect(preflight.headers['access-control-allow-origin']).toBe('http://localhost:5173');
+    expect(preflight.headers['access-control-expose-headers']).toContain('x-idempotent-replayed');
+
+    // Directory lookup by VPA and Phone
+    const byVpa = await request(app)
+      .get(`/api/v1/directory/resolve?handle=${encodeURIComponent(custReg.body.vpa.handle)}`)
+      .set('Authorization', `Bearer ${adminReg.body.tokens.accessToken}`);
+    expect(byVpa.status).toBe(200);
+    expect(byVpa.body.fullName).toBe('Directory Target');
+
+    const byPhone = await request(app)
+      .get(`/api/v1/directory/resolve?phone=${custReg.body.user.phone}`)
+      .set('Authorization', `Bearer ${adminReg.body.tokens.accessToken}`);
+    expect(byPhone.status).toBe(200);
+    expect(byPhone.body.accountId).toBe(custReg.body.account.id);
+
+    // Admin metrics & reconciliation
+    const metricsRes = await request(app).get('/api/v1/admin/metrics');
+    expect(metricsRes.status).toBe(200);
+    expect(metricsRes.body.pool).toBeDefined();
+    expect(typeof metricsRes.body.totalLedgerEntries).toBe('number');
+    expect(metricsRes.body.globalZeroSumPaise).toBe('0');
+
+    const custBlockedReconcile = await request(app)
+      .post('/api/v1/admin/reconcile/run')
+      .set('Authorization', `Bearer ${custReg.body.tokens.accessToken}`);
+    expect(custBlockedReconcile.status).toBe(403);
+
+    const reconcileRes = await request(app)
+      .post('/api/v1/admin/reconcile/run')
+      .set('Authorization', `Bearer ${adminReg.body.tokens.accessToken}`);
+    expect(reconcileRes.status).toBe(200);
+    expect(reconcileRes.body.globalZeroSumPaise).toBe('0');
+    expect(reconcileRes.body.checkedAccounts).toBeGreaterThanOrEqual(2);
+    expect(typeof reconcileRes.body.unresolvedDriftCount).toBe('number');
+
+    const exRes = await request(app)
+      .get('/api/v1/admin/reconcile/exceptions')
+      .set('Authorization', `Bearer ${adminReg.body.tokens.accessToken}`);
+    expect(exRes.status).toBe(200);
+    expect(Array.isArray(exRes.body.exceptions)).toBe(true);
+  });
 });
