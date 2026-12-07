@@ -1,5 +1,5 @@
 -- ============================================================================
--- 003_upi_switch_schema.sql — Role 3: VPA Directory, Collect Intents & Dynamic QR Orders
+-- 004_upi_switch_schema.sql — Role 3: VPA Directory, Collect Intents & Dynamic QR Orders
 -- ============================================================================
 
 -- 1. Collect Request Lifecycle Status

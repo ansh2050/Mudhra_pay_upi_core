@@ -52,18 +52,18 @@ router.get('/qr/personal', authenticate, controller.getPersonalQrHandler);
 router.post('/qr/merchant/dynamic', authenticate, requireMerchant, controller.createMerchantDynamicQrHandler);
 router.post('/qr/verify', authenticate, controller.verifyQrHandler);
 
-// Payment Orchestration (idempotent + MPIN verified before Role 1 lock)
-router.post('/payments/vpa', authenticate, idempotencyMiddleware, controller.payByVpaHandler);
-router.post('/payments/phone', authenticate, idempotencyMiddleware, controller.payByPhoneHandler);
-router.post('/payments/account', authenticate, idempotencyMiddleware, controller.payByAccountHandler);
-router.post('/payments/qr', authenticate, idempotencyMiddleware, controller.payByQrHandler);
+// Payment Orchestration (idempotent + requireMpin before idempotencyMiddleware)
+router.post('/payments/vpa', authenticate, requireMpin, idempotencyMiddleware, controller.payByVpaHandler);
+router.post('/payments/phone', authenticate, requireMpin, idempotencyMiddleware, controller.payByPhoneHandler);
+router.post('/payments/account', authenticate, requireMpin, idempotencyMiddleware, controller.payByAccountHandler);
+router.post('/payments/qr', authenticate, requireMpin, idempotencyMiddleware, controller.payByQrHandler);
 router.get('/payments/:journalId/status', authenticate, controller.getPaymentStatusHandler);
 
 // Collect Requests ("Request Money")
 router.post('/collect', authenticate, controller.createCollectHandler);
 router.get('/collect/incoming', authenticate, controller.listIncomingCollectsHandler);
 router.get('/collect/outgoing', authenticate, controller.listOutgoingCollectsHandler);
-router.post('/collect/:id/approve', authenticate, idempotencyMiddleware, controller.approveCollectHandler);
+router.post('/collect/:id/approve', authenticate, requireMpin, idempotencyMiddleware, controller.approveCollectHandler);
 router.post('/collect/:id/decline', authenticate, controller.declineCollectHandler);
 router.post('/collect/:id/cancel', authenticate, controller.cancelCollectHandler);
 

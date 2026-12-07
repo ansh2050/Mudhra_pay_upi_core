@@ -261,11 +261,12 @@ describe('Role 3 Payment Orchestration, Collect State Machine & Statements (HTTP
       baseName: `bob_${crypto.randomUUID().slice(0, 6)}`,
     });
 
-    // Wrong MPIN -> 403
+    // Wrong MPIN -> 403 without polluting idempotency_keys; retry with same key & valid MPIN succeeds
+    const badMpinKey = newKey();
     const badMpinRes = await request(app)
       .post('/api/v1/payments/vpa')
       .set('x-user-id', alice.userId)
-      .set('Idempotency-Key', newKey())
+      .set('Idempotency-Key', badMpinKey)
       .send({
         senderAccountId: alice.id,
         receiverVpa: bobVpa.handle,
@@ -274,6 +275,22 @@ describe('Role 3 Payment Orchestration, Collect State Machine & Statements (HTTP
       });
     expect(badMpinRes.status).toBe(403);
     expect(badMpinRes.body.error.code).toBe('INVALID_MPIN');
+
+    const badMpinIdemRows = await query('SELECT * FROM idempotency_keys WHERE key = $1', [badMpinKey]);
+    expect(badMpinIdemRows.rows).toHaveLength(0);
+
+    const retryAfterBadMpin = await request(app)
+      .post('/api/v1/payments/vpa')
+      .set('x-user-id', alice.userId)
+      .set('Idempotency-Key', badMpinKey)
+      .send({
+        senderAccountId: alice.id,
+        receiverVpa: bobVpa.handle,
+        amountPaise: 1000,
+        mpin: DEV_MPIN,
+      });
+    expect(retryAfterBadMpin.status).toBe(201);
+    expect(retryAfterBadMpin.headers['x-idempotent-replayed']).toBeUndefined();
 
     // E3: Self-transfer -> 422
     const selfRes = await request(app)
@@ -538,5 +555,120 @@ describe('Role 3 Payment Orchestration, Collect State Machine & Statements (HTTP
     expect(refundRes.status).toBe(201);
     expect(refundRes.body.type).toBe('REVERSAL');
     expect(refundRes.body.amountPaise).toBe('1000');
+  });
+
+  test('requireMpin runs before idempotencyMiddleware on /payments/phone, /payments/account, /payments/qr, and /collect/:id/approve', async () => {
+    const sender = await createAccount({ balance: 30_000n });
+    const receiver = await createAccount({ balance: 0n });
+
+    await vpaService.createDefaultVpa({
+      userId: sender.userId,
+      accountId: sender.id,
+      baseName: `mpin_s_${crypto.randomUUID().slice(0, 6)}`,
+    });
+    await vpaService.createDefaultVpa({
+      userId: receiver.userId,
+      accountId: receiver.id,
+      baseName: `mpin_r_${crypto.randomUUID().slice(0, 6)}`,
+    });
+
+    // 1. /payments/phone: invalid MPIN -> 403 and no idempotency_keys row
+    const phoneKey = newKey();
+    const badPhoneRes = await request(app)
+      .post('/api/v1/payments/phone')
+      .set('x-user-id', sender.userId)
+      .set('Idempotency-Key', phoneKey)
+      .send({
+        senderAccountId: sender.id,
+        receiverPhone: '9876543210',
+        amountPaise: 500,
+        mpin: '9999',
+      });
+    expect(badPhoneRes.status).toBe(403);
+    expect(badPhoneRes.body.error.code).toBe('INVALID_MPIN');
+    expect((await query('SELECT 1 FROM idempotency_keys WHERE key = $1', [phoneKey])).rows).toHaveLength(0);
+
+    // 2. /payments/account: invalid MPIN -> 403 without caching, then same key + valid MPIN -> 201
+    const acctKey = newKey();
+    const badAcctRes = await request(app)
+      .post('/api/v1/payments/account')
+      .set('x-user-id', sender.userId)
+      .set('Idempotency-Key', acctKey)
+      .send({
+        senderAccountId: sender.id,
+        receiverAccountId: receiver.id,
+        amountPaise: 500,
+        mpin: '9999',
+      });
+    expect(badAcctRes.status).toBe(403);
+    expect(badAcctRes.body.error.code).toBe('INVALID_MPIN');
+    expect((await query('SELECT 1 FROM idempotency_keys WHERE key = $1', [acctKey])).rows).toHaveLength(0);
+
+    const okAcctRes = await request(app)
+      .post('/api/v1/payments/account')
+      .set('x-user-id', sender.userId)
+      .set('Idempotency-Key', acctKey)
+      .send({
+        senderAccountId: sender.id,
+        receiverAccountId: receiver.id,
+        amountPaise: 500,
+        mpin: DEV_MPIN,
+      });
+    expect(okAcctRes.status).toBe(201);
+
+    // 3. /payments/qr: invalid MPIN -> 403 without caching, then same key + valid MPIN -> 201
+    const qr = await qrService.generatePersonalQr({ userId: receiver.userId });
+    const qrKey = newKey();
+    const badQrRes = await request(app)
+      .post('/api/v1/payments/qr')
+      .set('x-user-id', sender.userId)
+      .set('Idempotency-Key', qrKey)
+      .send({
+        senderAccountId: sender.id,
+        upiUri: qr.upiUri,
+        customAmountPaise: 500,
+        mpin: '9999',
+      });
+    expect(badQrRes.status).toBe(403);
+    expect(badQrRes.body.error.code).toBe('INVALID_MPIN');
+    expect((await query('SELECT 1 FROM idempotency_keys WHERE key = $1', [qrKey])).rows).toHaveLength(0);
+
+    const okQrRes = await request(app)
+      .post('/api/v1/payments/qr')
+      .set('x-user-id', sender.userId)
+      .set('Idempotency-Key', qrKey)
+      .send({
+        senderAccountId: sender.id,
+        upiUri: qr.upiUri,
+        customAmountPaise: 500,
+        mpin: DEV_MPIN,
+      });
+    expect(okQrRes.status).toBe(201);
+
+    // 4. /collect/:id/approve: invalid MPIN -> 403 without caching, then same key + valid MPIN -> 200
+    const senderVpa = (await vpaService.listUserVpas(sender.userId))[0];
+    const collect = await collectService.createCollectRequest({
+      requesterUserId: receiver.userId,
+      requesterAccountId: receiver.id,
+      payerVpa: senderVpa.handle,
+      amountPaise: 500n,
+    });
+    const collectKey = newKey();
+    const badCollectRes = await request(app)
+      .post(`/api/v1/collect/${collect.id}/approve`)
+      .set('x-user-id', sender.userId)
+      .set('Idempotency-Key', collectKey)
+      .send({ mpin: '9999' });
+    expect(badCollectRes.status).toBe(403);
+    expect(badCollectRes.body.error.code).toBe('INVALID_MPIN');
+    expect((await query('SELECT 1 FROM idempotency_keys WHERE key = $1', [collectKey])).rows).toHaveLength(0);
+
+    const okCollectRes = await request(app)
+      .post(`/api/v1/collect/${collect.id}/approve`)
+      .set('x-user-id', sender.userId)
+      .set('Idempotency-Key', collectKey)
+      .send({ mpin: DEV_MPIN });
+    expect(okCollectRes.status).toBe(200);
+    expect(okCollectRes.body.collectRequest.status).toBe('APPROVED');
   });
 });
